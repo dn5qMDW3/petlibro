@@ -97,6 +97,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: PetLibroConfigEntry) -> 
         _LOGGER.error("Email or password is missing in the configuration entry.")
         return False
 
+    hub: PetLibroHub | None = None
     try:
         hub = PetLibroHub(hass, entry)
         entry.runtime_data = hub
@@ -109,18 +110,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: PetLibroConfigEntry) -> 
         await hub.load_devices()
         await hub.load_pets()
         await hub.coordinator.async_config_entry_first_refresh()
-        # Real-time push; degrades to polling on its own if unavailable.
-        await hub.async_start_mqtt()
         _remove_replaced_entities(hass, hub)
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
         await async_setup_services(hass)
+
+        # Real-time push; degrades to polling on its own if unavailable.
+        # Started last so that nothing after it can fail and leak a session.
+        await hub.async_start_mqtt()
 
         _LOGGER.info("Successfully set up PetLibro integration for %s", email)
         return True
 
     except Exception as err:
         _LOGGER.warning("PetLibro setup failed, will retry: %s", err)
+        # HA does not call async_unload_entry for a setup that raised, so
+        # anything we started (notably the MQTT session) must be torn down
+        # here, or every retry leaves another live client behind.
+        if hub is not None:
+            try:
+                await hub.async_unload()
+            except Exception:  # noqa: BLE001
+                _LOGGER.debug("Error cleaning up after failed setup", exc_info=True)
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
         raise ConfigEntryNotReady(f"PetLibro setup failed: {err}") from err
 
 

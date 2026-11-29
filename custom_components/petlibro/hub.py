@@ -418,22 +418,24 @@ class PetLibroHub:
             self.api,
             on_device_event=self._handle_mqtt_device_event,
             on_member_event=self._handle_mqtt_member_event,
+            on_connection_change=self._set_poll_interval_for_push,
         )
-        connected = await mqtt.async_start(self._mqtt_device_pairs())
         self.mqtt = mqtt
-
-        if connected:
-            # Push covers the fast path; the poll becomes a slow safety net.
-            self.coordinator.update_interval = timedelta(
-                seconds=UPDATE_INTERVAL_SECONDS_PUSH
-            )
-            _LOGGER.info(
-                "PETLIBRO real-time push active; poll interval relaxed to %ss",
-                UPDATE_INTERVAL_SECONDS_PUSH,
-            )
-        else:
-            self.coordinator.update_interval = timedelta(seconds=UPDATE_INTERVAL_SECONDS)
+        connected = await mqtt.async_start(self._mqtt_device_pairs())
+        self._set_poll_interval_for_push(connected)
         return connected
+
+    def _set_poll_interval_for_push(self, push_live: bool) -> None:
+        """Relax polling while push is live; go back to normal when it isn't."""
+        seconds = UPDATE_INTERVAL_SECONDS_PUSH if push_live else UPDATE_INTERVAL_SECONDS
+        new = timedelta(seconds=seconds)
+        if self.coordinator.update_interval != new:
+            self.coordinator.update_interval = new
+            _LOGGER.info(
+                "PETLIBRO real-time push %s; poll interval set to %ss",
+                "active" if push_live else "inactive",
+                seconds,
+            )
 
     def _handle_mqtt_device_event(self, serial: str, event_keys: list[str]) -> None:
         """A device changed. Re-fetch just that device, debounced.
